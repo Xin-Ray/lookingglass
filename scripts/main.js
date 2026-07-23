@@ -4,6 +4,37 @@ import { OrbitControls } from "https://cdn.skypack.dev/three@0.145.0/examples/js
 import { VRButton } from "https://esm.sh/three@0.145.0/examples/jsm/webxr/VRButton.js";
 import { LookingGlassWebXRPolyfill, LookingGlassConfig } from "@lookingglass/webxr";
 
+// ============ Display profiles (Looking Glass Portrait vs 27") ============
+// The scene *geometry* (targetX/Y/Z, trackballX/Y) is display-independent and lives in
+// lgViewConfig below. What changes between a shallow Portrait and the deep 5K landscape
+// 27" is the DEPTH BUDGET and framing, expressed here as multipliers applied on top of the
+// per-view depthiness / targetDiam / fovy baselines (which are the values hand-tuned on the
+// Portrait). @lookingglass/webxr 0.6.0 already reads the connected display's quilt layout,
+// resolution and calibration from Looking Glass Bridge automatically — we only re-tune the
+// perceptual knobs here.
+//
+//   portrait          : identity — preserves the exact values tuned on the Portrait.
+//   looking_glass_27  : the 27" has ~16" of virtual depth (vs Portrait's shallow volume) and
+//                       a 16:9 landscape panel, so we push depth harder and widen the volume.
+//                       These multipliers are a sane STARTING POINT — fine-tune on hardware
+//                       (bump depthinessMul/targetDiamMul up for more 3D, down if it ghosts).
+const DISPLAY_PROFILES = {
+  portrait:         { label: "Looking Glass Portrait", depthinessMul: 1.0, targetDiamMul: 1.0, fovyMul: 1.0 },
+  looking_glass_27: { label: 'Looking Glass 27"',      depthinessMul: 1.8, targetDiamMul: 1.4, fovyMul: 1.0 },
+};
+
+// Pick the active profile from the ?display= URL param so a single deployed page works on
+// both devices (e.g. .../lookingglass/?display=27). Defaults to Portrait to keep the
+// known-good behaviour. A live selector (createJumpButtons) can switch it at runtime too.
+function normalizeProfileKey(raw) {
+  const v = String(raw || "").toLowerCase();
+  if (v === "27" || v === "lg27" || v === "27inch" || v === "looking_glass_27") return "looking_glass_27";
+  return "portrait";
+}
+let activeProfileKey = normalizeProfileKey(
+  new URLSearchParams(window.location.search).get("display")
+);
+
 // --- Looking Glass Portrait setup ---
 // LG pose math (from polyfill source):
 //   translate(target) → rotate(trackballX, Y-axis) → rotate(-trackballY, X-axis) → translate(+Z by focalDist)
@@ -170,12 +201,15 @@ const lgViewConfig = {
 function applyLGConfig(name) {
   const cfg = lgViewConfig[name];
   if (!cfg) return;
+  // Geometry (target/trackball) is display-independent; the depth/framing knobs get scaled
+  // by the active display profile. See DISPLAY_PROFILES at the top of this file.
+  const profile = DISPLAY_PROFILES[activeProfileKey] || DISPLAY_PROFILES.portrait;
   LookingGlassConfig.targetX    = cfg.targetX;
   LookingGlassConfig.targetY    = cfg.targetY;
   LookingGlassConfig.targetZ    = cfg.targetZ;
-  LookingGlassConfig.targetDiam = cfg.targetDiam;
-  LookingGlassConfig.fovy       = cfg.fovy;
-  LookingGlassConfig.depthiness = cfg.depthiness;
+  LookingGlassConfig.targetDiam = cfg.targetDiam * profile.targetDiamMul;
+  LookingGlassConfig.fovy       = cfg.fovy       * profile.fovyMul;
+  LookingGlassConfig.depthiness = cfg.depthiness * profile.depthinessMul;
   LookingGlassConfig.trackballX = cfg.trackballX ?? 0;
   LookingGlassConfig.trackballY = cfg.trackballY ?? 0;
 }
@@ -214,6 +248,30 @@ function createJumpButtons() {
   container.style.flexDirection = "column";
   container.style.gap = "8px";
   container.style.zIndex = "10";
+
+  // Target-display selector. Only affects the holographic (XR) output — the 2D browser
+  // preview is identical either way. Mirrors the ?display= URL param.
+  const select = document.createElement("select");
+  select.style.padding = "8px 10px";
+  select.style.border = "none";
+  select.style.borderRadius = "6px";
+  select.style.background = "#1f2937";
+  select.style.color = "#fff";
+  select.style.fontWeight = "600";
+  select.style.cursor = "pointer";
+  select.style.boxShadow = "0 2px 8px rgba(0,0,0,0.25)";
+  Object.entries(DISPLAY_PROFILES).forEach(([key, { label }]) => {
+    const opt = document.createElement("option");
+    opt.value = key;
+    opt.textContent = label;
+    select.appendChild(opt);
+  });
+  select.value = activeProfileKey;
+  select.addEventListener("change", () => {
+    activeProfileKey = select.value;
+    applyLGConfig(activeView); // re-apply the current view under the new profile
+  });
+  container.appendChild(select);
 
 const configs = [
     { id: "character1", label: "Character Animation 1", view: views.character1 },

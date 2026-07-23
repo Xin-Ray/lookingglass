@@ -96,6 +96,74 @@ All 3D assets are glTF 2.0 (`.gltf` + `.bin`) with PBR textures. DRACO compressi
 | `trackballY` | 绕 X 轴仰角（源码取 `-trackballY`）；π/2=正上方 | 0 | π/2（相机正上方看下） |
 | `inlineView` | 浏览器主窗口显示内容；1 = 单视角（正常预览） | 1（全局） | 1（全局） |
 
+---
+
+## 多设备支持：Portrait / Looking Glass 27"
+
+### 设备参数差异
+
+| | Portrait | Looking Glass 27" |
+|---|---|---|
+| 分辨率 | ~1536×2048 | 5K（5120×2880） |
+| 方向 | 竖向 3:4 | **横向 16:9** |
+| 视角数 | ~48 | 最多 100 |
+| 虚拟景深 | 浅 | **~16 英寸（大得多）** |
+| 视锥 | ~40–58° | 53° |
+
+### 设计：几何与显示参数分离
+
+`@lookingglass/webxr@0.6.0` 已经支持 Spatial Displays（27" 属于该系列），并且 **quilt 排布、分辨率、校准由 Bridge 从连接的设备自动读取** —— 代码里不硬编码这些，所以换设备时它们会自动适配。
+
+因此 `scripts/main.js` 里只按显示器重新调「感知参数」，做法是把两类参数拆开：
+
+- **场景几何**（`targetX/Y/Z`、`trackballX/Y`）—— 与显示器无关，仍然只放在 `lgViewConfig` 里，两块屏共用。
+- **深度/取景参数**（`depthiness`、`targetDiam`、`fovy`）—— 与显示器相关，由 `DISPLAY_PROFILES` 里的乘数缩放。
+
+```js
+const DISPLAY_PROFILES = {
+  portrait:         { depthinessMul: 1.0, targetDiamMul: 1.0, fovyMul: 1.0 },
+  looking_glass_27: { depthinessMul: 1.8, targetDiamMul: 1.4, fovyMul: 1.0 },
+};
+```
+
+`applyLGConfig()` 计算 `最终值 = lgViewConfig 基准值 × 当前 profile 乘数`。
+`portrait` 全部为 1.0，**输出与改动前逐值完全一致，不影响已调好的 Portrait 效果**。
+
+### 切换方式
+
+两种，等价：
+
+1. **URL 参数**：`?display=27`（也接受 `lg27` / `27inch` / `looking_glass_27`）。无参数或无法识别时回落到 `portrait`。
+2. **页面左上角下拉框**：运行时实时切换，切换后立即对当前视图重新应用参数。
+
+只影响全息（XR）输出；浏览器里的 2D 预览两种模式下相同。
+
+### 27" 参数仍需真机微调
+
+`depthinessMul: 1.8` / `targetDiamMul: 1.4` 是**基于 27" 更大景深预算推算的起始值，尚未在真机上验证过**。上机后：
+
+- 3D 感不够强 → 调大 `depthinessMul`（先）或 `targetDiamMul`
+- 出现重影 → 调小 `depthinessMul`
+- 横屏下人物特写左右露出多余背景 → 微调对应视图的 `targetX/targetZ` 重新居中（改 `lgViewConfig`，不要改 profile）
+
+### 27" 上机前提
+
+- **Looking Glass Bridge 必须更新到最新版（2.x）**，旧版本认不出 27" 这类 2025 年后的 Spatial Display。这是最容易踩的坑。
+- 其余流程与 Portrait 完全一致：Chrome 窗口模式 → Enter XR → 拖窗口到 27" → 双击。
+
+---
+
+## GitHub Pages 部署
+
+线上地址：**https://xin-ray.github.io/lookingglass/?display=27**
+
+可直接静态托管，因为：
+
+- 所有资源路径都用 `new URL("./xxx", import.meta.url).href`，是相对路径，在 `/lookingglass/` 子路径下同样正确解析。
+- 没有构建步骤，没有硬编码的 `localhost` 或绝对路径。
+- GitHub Pages 走 HTTPS，满足 WebXR 的 secure context 要求；Bridge 的本地端点属于浏览器的 localhost 例外，HTTPS 页面可以访问。
+- **本地 `serve.py` 必须多线程的那个理由在 Pages 上不存在** —— Pages 本身就是正常的多连接服务器，GLTF 并发加载不会再出 `ERR_SOCKET_NOT_CONNECTED`。`serve.py` 仍保留给本地开发用。
+
 ### 版本兼容性注意事项
 
 - Three.js **r145** 使用旧版 API：`outputEncoding = sRGBEncoding`（不要改成 `outputColorSpace`）
