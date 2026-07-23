@@ -18,10 +18,27 @@ import { LookingGlassWebXRPolyfill, LookingGlassConfig } from "@lookingglass/web
 //                       a 16:9 landscape panel, so we push depth harder and widen the volume.
 //                       These multipliers are a sane STARTING POINT — fine-tune on hardware
 //                       (bump depthinessMul/targetDiamMul up for more 3D, down if it ghosts).
+// The `quilt` field fixes a real bug, not just tuning: webxr 0.6.0 (and even current main)
+// picks quilt layout by hardcoded serial-prefix table (LKG-P, LKG-E, ... up to LKG-L). The
+// 27" (2025) is NOT in that table, so it falls into the default case: quiltWidth=1,
+// quiltHeight=1 → numViews=1 → a single flat 2D view on the display. Setting
+// columns/rows/quiltResolution explicitly bypasses the table entirely (the getters check
+// _viewControls overrides first). 8×6 @ 7680×4320 is the official 27" landscape quilt spec.
 const DISPLAY_PROFILES = {
-  portrait:         { label: "Looking Glass Portrait", depthinessMul: 1.0, targetDiamMul: 1.0, fovyMul: 1.0 },
-  looking_glass_27: { label: 'Looking Glass 27"',      depthinessMul: 1.8, targetDiamMul: 1.4, fovyMul: 1.0 },
+  portrait:         { label: "Looking Glass Portrait", depthinessMul: 1.0, targetDiamMul: 1.0, fovyMul: 1.0, quilt: null },
+  looking_glass_27: { label: 'Looking Glass 27"',      depthinessMul: 1.8, targetDiamMul: 1.4, fovyMul: 1.0,
+                      quilt: { resolution: { width: 7680, height: 4320 }, columns: 8, rows: 6 } },
 };
+
+// Apply (or clear) the quilt-layout override for the active profile. null restores the
+// polyfill's serial-based auto-detection (correct for the Portrait, which IS in its table).
+function applyProfileQuilt() {
+  const profile = DISPLAY_PROFILES[activeProfileKey] || DISPLAY_PROFILES.portrait;
+  const q = profile.quilt;
+  LookingGlassConfig.quiltResolution = q ? q.resolution : null;
+  LookingGlassConfig.columns         = q ? q.columns    : null;
+  LookingGlassConfig.rows            = q ? q.rows       : null;
+}
 
 // Pick the active profile from the ?display= URL param so a single deployed page works on
 // both devices (e.g. .../lookingglass/?display=27). Defaults to Portrait to keep the
@@ -54,6 +71,7 @@ LookingGlassConfig.depthiness = 0.4;
 LookingGlassConfig.trackballX = Math.PI / 2;
 LookingGlassConfig.trackballY = 0;
 LookingGlassConfig.inlineView = 1;
+applyProfileQuilt(); // must run before entering XR so the quilt framebuffer is sized right
 new LookingGlassWebXRPolyfill();
 
 // The scene.js will create the scene for rendering
@@ -269,7 +287,8 @@ function createJumpButtons() {
   select.value = activeProfileKey;
   select.addEventListener("change", () => {
     activeProfileKey = select.value;
-    applyLGConfig(activeView); // re-apply the current view under the new profile
+    applyLGConfig(activeView);  // re-apply the current view under the new profile
+    applyProfileQuilt();        // swap quilt layout; re-enter XR if a session is active
   });
   container.appendChild(select);
 
@@ -299,6 +318,42 @@ const configs = [
 
 createJumpButtons();
 jumpToView(views.character1, "character1");
+
+// ---- LG diagnostic overlay (bottom-left) ----
+// Shows what the polyfill actually got from Bridge + the effective quilt layout, so a
+// "flat 2D output" can be diagnosed on sight without DevTools:
+//   serial: (none)      → Bridge never reported a device to the legacy holoplay-core
+//                         protocol — check Bridge is running / up to date.
+//   quilt: 1×1 (1 view) → serial unknown to the polyfill's hardcoded table and no
+//                         override active — THIS is what renders as flat 2D.
+function createLGDebugOverlay() {
+  const el = document.createElement("div");
+  el.style.cssText =
+    "position:fixed;bottom:8px;left:8px;z-index:10;padding:6px 10px;" +
+    "font:11px/1.5 monospace;color:#9fe8a0;background:rgba(0,0,0,0.65);" +
+    "border-radius:6px;pointer-events:none;white-space:pre";
+  document.body.appendChild(el);
+  setInterval(() => {
+    let text;
+    try {
+      const cal = LookingGlassConfig.calibration;
+      const serial = cal && cal.serial ? cal.serial : "(none — Bridge reported no device!)";
+      const cols = LookingGlassConfig.quiltWidth;
+      const rows = LookingGlassConfig.quiltHeight;
+      const qr = LookingGlassConfig.quiltResolution;
+      const flat = cols * rows <= 1 ? "  ⚠ 1 view = FLAT 2D" : "";
+      text =
+        `profile: ${activeProfileKey}\n` +
+        `serial : ${serial}\n` +
+        `screen : ${cal?.screenW?.value ?? "?"}×${cal?.screenH?.value ?? "?"}\n` +
+        `quilt  : ${cols}×${rows} (${cols * rows} views) @ ${qr.width}×${qr.height}${flat}`;
+    } catch (e) {
+      text = "LG debug: " + e.message;
+    }
+    el.textContent = text;
+  }, 1000);
+}
+createLGDebugOverlay();
 
 // ========================= Resize handling =========================
 window.addEventListener("resize", () => {

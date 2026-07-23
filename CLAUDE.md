@@ -146,6 +146,24 @@ const DISPLAY_PROFILES = {
 - 出现重影 → 调小 `depthinessMul`
 - 横屏下人物特写左右露出多余背景 → 微调对应视图的 `targetX/targetZ` 重新居中（改 `lgViewConfig`，不要改 profile）
 
+### 已修复：27" 显示 2D 平面图（2026-07-23，读 0.6.0 源码确认）
+
+症状：完整流程走通（Bridge 2.x、Enter XR、拖窗、双击),Studio 全息正常,但我们页面输出一张**平的 2D 画面**。
+
+根因：`@lookingglass/webxr@0.6.0`（2024-07 发布,至今是 npm 最新版,连 GitHub main 分支也一样）的
+quilt 布局按**序列号前缀硬编码查表**（`LKG-2K/4K/8K/P/A/B/D/F/E/H/J/K/L`）。27"（2025-04 上市）
+不在表里 → `default` 分支返回 **quiltWidth=1, quiltHeight=1 → numViews=1** → 只渲染一个视角 →
+显示器上就是平面 2D。Studio 正常是因为它走 Bridge 新 API,不用这张 JS 表。
+
+修复：polyfill 的 getter 会优先读 `_viewControls` 的显式覆盖（`columns`/`rows`/`quiltResolution`,
+d.ts 标注 "manual override"）。27" profile 激活时注入官方横屏 quilt 规格 **8列×6行 @ 7680×4320**
+（`applyProfileQuilt()`）,portrait profile 则清回 null 走原查表。竖屏 27" 的官方规格是 12×4 @
+7680×4320,如需要可再加一个 profile。
+
+诊断：页面左下角有常驻诊断浮层,显示 Bridge 上报的 serial、屏幕分辨率、实际生效的 quilt 布局。
+- `serial: (none)` → Bridge 没通过 legacy holoplay-core 协议上报设备（查 Bridge 是否在跑/版本）
+- `quilt: 1×1 ⚠ FLAT 2D` → 序列号不在表里且覆盖未生效
+
 ### 27" 上机前提
 
 - **Looking Glass Bridge 必须更新到最新版（2.x）**，旧版本认不出 27" 这类 2025 年后的 Spatial Display。这是最容易踩的坑。
